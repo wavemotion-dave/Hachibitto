@@ -100,6 +100,8 @@ static uint8_t rtc_mode  = 0x08;   // reg 13: bit3 timer enable, bits0-1 = bank
 static uint8_t rtc_test  = 0;      // reg 14
 static uint8_t rtc_reset = 0;      // reg 15
 
+uint8_t port_40 = 0x00;
+uint8_t port_41 = 0xFF;
 
 // RTC Register Layout Constants for the date/time handling
 #define R_1_SEC    0
@@ -722,6 +724,24 @@ __attribute__((noinline)) void WritePort_KanjiDriver(uint8_t port, uint8_t value
     }
 }
 
+// Not often used... kept out of ITCM
+__attribute__((noinline)) unsigned char lesser_read_ports(u8 Port)
+{
+    if (Port >= 0xFC) // Mirror of RAM select. Not all MSX2 machines return this but we do.
+    {
+        return mirror_ram_bank[Port - 0xFC];
+    }
+    else if (Port == 0x40)
+    {
+        return (u8)~port_40;
+    }
+    else if (Port == 0x41)
+    {
+        return (u8) (0xFC | (port_41 & 1)); // Bit 1 zero indicates we support Turbo mode, Bit 0 is whether we are in Turbo mode
+    }    
+    return NORAM;
+}
+
 // --------------------------------------------------------------------
 // MSX IO Port Read - The MSX has a lot of I/O mapped peripherals
 // including Joystick, PSG, SCC, RTC, keyboard, etc.
@@ -743,7 +763,7 @@ unsigned char cpu_readport_msx(register u8 Port)
         case 0x12: // 2xPSG Read
             if (myConfig.expansion == EXP_2XPSG) return ay38910DataR(&myAY2);
             else return NORAM;
-
+            
         case 0xA8: // Feedback on Slot mapping
             return Port_PPI_A;
 
@@ -771,10 +791,7 @@ unsigned char cpu_readport_msx(register u8 Port)
             return (myConfig.machineType == MACHINE_MSX2) ? 0xDE : 0xFF;
 
         default:
-            if (Port >= 0xFC) // Mirror of RAM select. Not all MSX2 machines return this but we do.
-            {
-                return mirror_ram_bank[Port - 0xFC];
-            }
+            return lesser_read_ports(Port);
             break;
     }
 
@@ -1211,6 +1228,14 @@ void cpu_writeport_msx(register u8 Port,register unsigned char Value)
 
         case 0x11: // PSG Area - 2nd PSG
             ay38910DataW(Value, &myAY2);
+            break;
+
+        case 0x40: // Machine Expanded IO - Panasonic is value 8
+            port_40 = Value;
+            break;
+
+        case 0x41: // Machine Expanded IO - Panasonic Turbo Mode
+            port_41 = Value;
             break;
 
         case 0xB4: // RTC Area (index register)

@@ -357,9 +357,9 @@ void msxSaveState(void)
         if (retVal) retVal = fwrite(&YM_VibPos,             sizeof(YM_VibPos),              1, handle);
         if (retVal) retVal = fwrite(&YM_VibCnt,             sizeof(YM_VibCnt),              1, handle);
         if (retVal) retVal = fwrite(YM_VibTable,            sizeof(YM_VibTable),            1, handle);
+        if (retVal) retVal = fwrite(&port_40,               sizeof(port_40),                1, handle);
+        if (retVal) retVal = fwrite(&port_41,               sizeof(port_41),                1, handle);
         
-        if (retVal) retVal = fwrite(&spare,                 sizeof(spare),                  1, handle);
-        if (retVal) retVal = fwrite(&spare,                 sizeof(spare),                  1, handle);
         if (retVal) retVal = fwrite(&spare,                 sizeof(spare),                  1, handle);
         if (retVal) retVal = fwrite(&spare,                 sizeof(spare),                  1, handle);
 
@@ -672,9 +672,9 @@ void msxLoadState(void)
             if (retVal) retVal = fread(&YM_VibPos,             sizeof(YM_VibPos),              1, handle);
             if (retVal) retVal = fread(&YM_VibCnt,             sizeof(YM_VibCnt),              1, handle);
             if (retVal) retVal = fread(YM_VibTable,            sizeof(YM_VibTable),            1, handle);
+            if (retVal) retVal = fread(&port_40,               sizeof(port_40),                1, handle);
+            if (retVal) retVal = fread(&port_41,               sizeof(port_41),                1, handle);
 
-            if (retVal) retVal = fread(&spare,                 sizeof(spare),                  1, handle);
-            if (retVal) retVal = fread(&spare,                 sizeof(spare),                  1, handle);
             if (retVal) retVal = fread(&spare,                 sizeof(spare),                  1, handle);
             if (retVal) retVal = fread(&spare,                 sizeof(spare),                  1, handle);
 

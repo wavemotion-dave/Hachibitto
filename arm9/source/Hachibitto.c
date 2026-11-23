@@ -3348,6 +3348,15 @@ u32 LoopZ80(void)
 {
     // Execute 1 scanline worth of CPU instructions
     u32 cycles_to_process = VDP9938_CLOCKS_PER_LINE + (myConfig.cpuBoost * 57) + CPU.CycleDeficit;
+    
+    // ---------------------------------------------------------
+    // If we are Panasonic Turbo Mode active... run at 5.37MHz
+    // ---------------------------------------------------------
+    if ((port_40 == 8) && ((port_41 & 1) == 0))
+    {
+        cycles_to_process = VDP9938_CLOCKS_PER_LINE + 114 + CPU.CycleDeficit;
+    }
+    
     CPU.CycleDeficit = ExecZ80(cycles_to_process);
 
     if (mid_frame_interrupt)
