@@ -1576,27 +1576,39 @@ ITCM_CODE uint8_t *RefreshBorder(uint8_t Y)
 // ----------------------------------------------------------------------
 // Copy one prepared scanline into the active display buffer.
 // ----------------------------------------------------------------------
+#define PACK4_WORD(s) ( \
+    (u32)XPal[(u8)(s)]                 | \
+    ((u32)XPal[(u8)((s) >> 8)]  << 8)  | \
+    ((u32)XPal[(u8)((s) >> 16)] << 16) | \
+    ((u32)XPal[(u8)((s) >> 24)] << 24))
+
 ITCM_CODE void CommitLine(u8 Y)
 {
-    // Always exactly 256 bytes, always 4-aligned on both ends (XBuf[drawn_frame_number&1] rows and
-    // LineScratch+LS_BASE are both multiples of 4) -- no shift math here at all.
-    u32 * restrict dst = (u32*)(XBuf[drawn_frame_number&1] + ((u16)Y << 8));
-    const u8 * restrict src = (const u8*)(LineScratch + LS_BASE);
+    u32 * restrict dst =
+        (u32 *)(XBuf[drawn_frame_number & 1] + ((u16)Y << 8));
 
-    for (int i=0; i<8;i++)
+    const u32 * restrict src =
+        (const u32 *)(LineScratch + LS_BASE);
+
+    // -------------------------------------------------------------
+    // Do NOT touch this unless you know exactly what you're doing.
+    // When I run the loop at 1x (64 iterations), it produces code
+    // that is almost 10% slower than 2x. And when I run the loop
+    // at 4x (16 iterations), it produces code that is almost 8%
+    // slower than 2x. The 2x code generates a 64-bit LDRD and STRD
+    // instructions which REALLY pushes throughput to the max.
+    // -------------------------------------------------------------
+    for (int i = 0; i < 32; i++)
     {
-        *dst++ = (XPal[src[0]]  << 0) | (XPal[src[1]]  << 8) | (XPal[src[2]]  << 16) | (XPal[src[3]]  << 24);
-        *dst++ = (XPal[src[4]]  << 0) | (XPal[src[5]]  << 8) | (XPal[src[6]]  << 16) | (XPal[src[7]]  << 24);
-        *dst++ = (XPal[src[8]]  << 0) | (XPal[src[9]]  << 8) | (XPal[src[10]] << 16) | (XPal[src[11]] << 24);
-        *dst++ = (XPal[src[12]] << 0) | (XPal[src[13]] << 8) | (XPal[src[14]] << 16) | (XPal[src[15]] << 24);
+        u32 s = *src++;
+        *dst++ = PACK4_WORD(s);
 
-        *dst++ = (XPal[src[16]] << 0) | (XPal[src[17]] << 8) | (XPal[src[18]] << 16) | (XPal[src[19]] << 24);
-        *dst++ = (XPal[src[20]] << 0) | (XPal[src[21]] << 8) | (XPal[src[22]] << 16) | (XPal[src[23]] << 24);
-        *dst++ = (XPal[src[24]] << 0) | (XPal[src[25]] << 8) | (XPal[src[26]] << 16) | (XPal[src[27]] << 24);
-        *dst++ = (XPal[src[28]] << 0) | (XPal[src[29]] << 8) | (XPal[src[30]] << 16) | (XPal[src[31]] << 24);
-        src += 32;
+        s = *src++;
+        *dst++ = PACK4_WORD(s);
     }
 }
+
+#undef PACK4_WORD
 
 // ---------------------------------------------------------------------------------
 // V9958 horizontal scroll (R#26/R#27) + left mask (R#25 MSK) for Screens 4 and 5.
@@ -1755,13 +1767,17 @@ u8 *HandlePageScrollScreen4(u8 *T, u8 *P, uint8_t **Pbg, int *tiles, int *start)
 // Decode one Screen 4 (Graphic 3) tile row into two 32-bit words (p0 = left 4 pixels,
 // p1 = right 4) with a one-entry cache so runs of identical tiles are free.
 // ------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------------
+// Decode one Screen 4 (Graphic 3) tile row into two 32-bit words (p0 = left 4 pixels,
+// p1 = right 4) with a one-entry cache so runs of identical tiles are free.
+// ------------------------------------------------------------------------------------
 #define S4_DECODE(tv)                                                          \
     if ((uint32_t)(tv) != lastT)                                               \
     {                                                                          \
         lastT = (uint32_t)(tv);                                                \
         uint32_t idx   = (uint32_t)(I + ((int)(tv) << 3));                     \
-        uint32_t K_col = ColTab[idx & ColTabM];                                \
-        uint32_t Kb    = ChrGen[idx & ChrGenM];                                \
+        uint32_t K_col = col[idx & colMask];                                   \
+        uint32_t Kb    = chr[idx & chrMask];                                   \
         uint32_t fg = K_col >> 4;                                              \
         uint32_t bg = K_col & 0x0F;                                            \
         fg |= fg << 8;  fg |= fg << 16;                                        \
@@ -1796,6 +1812,12 @@ ITCM_CODE void RefreshLine4(uint8_t Y)
         T = ChrTab + ((int)(srcY & 0xF8) << 2);
         I = ((int)(srcY & 0xC0) << 5) + (srcY & 0x07);
 
+        // Very slightly faster to point to the tables and let GCC know nothing is going to change
+        const uint8_t * restrict col = ColTab;
+        const uint8_t * restrict chr = ChrGen;
+        const uint32_t colMask = ColTabM;
+        const uint32_t chrMask = ChrGenM;
+
         // ---- Horizontal Scroll handling of V9958
         uint8_t *Pbg = P;
         int tiles = 32;
@@ -1805,8 +1827,15 @@ ITCM_CODE void RefreshLine4(uint8_t Y)
 
         int misaligned = ((uintptr_t)Pbg & 3) != 0;
 
-        uint32_t *P32 = (uint32_t*)Pbg;
-        uint16_t *P16 = (uint16_t*)Pbg;
+        typedef uint32_t may_alias_u32 __attribute__((__may_alias__));
+
+        may_alias_u32 *P32;
+        may_alias_u16 *P16;
+
+        if (!misaligned)
+            P32 = (may_alias_u32 *)__builtin_assume_aligned(Pbg, 4);
+        else
+            P16 = (may_alias_u16 *)Pbg;
 
         uint32_t lastT = 0xFFFFFFFF;
         uint32_t p0 = 0;
@@ -1824,14 +1853,13 @@ ITCM_CODE void RefreshLine4(uint8_t Y)
                 S4_DECODE(t_val);
                 P32[0] = p0;
                 P32[1] = p1;
-                P32 += 2;
 
                 t_val = (chars >> 8) & 0xFF;
                 S4_DECODE(t_val);
-                P32[0] = p0;
-                P32[1] = p1;
-                P32 += 2;
+                P32[2] = p0;
+                P32[3] = p1;
 
+                P32 += 4;
             } while (--X);
         }
         else
@@ -1847,7 +1875,6 @@ ITCM_CODE void RefreshLine4(uint8_t Y)
                 P16[2] = (uint16_t)p1;
                 P16[3] = (uint16_t)(p1 >> 16);
                 P16 += 4;
-
             } while (--X);
         }
 
@@ -1866,7 +1893,7 @@ ITCM_CODE void RefreshLine4(uint8_t Y)
 // ---------------------------------------------------------------------
 // This handles the V9958 horizontal scroll register magic for Screen 5
 // ---------------------------------------------------------------------
-const u8 *HandlePageScrollScreen5(const u8 *src)
+ITCM_CODE const u8 *HandlePageScrollScreen5(const u8 *src)
 {
     if (VDP[25] & 1)
     {
@@ -2006,41 +2033,28 @@ ITCM_CODE void RefreshLine5(u8 uY)
             u32 * restrict dst32 = (u32*)P;
             const u32 * restrict src32 = (const u32*)src;
 
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < 16; i++)
             {
                 u32 s0 = src32[0];
                 u32 s1 = src32[1];
 
-                *dst32++ = lut[s0 & 0xFF]         | (lut[(s0 >> 8)  & 0xFF] << 16);
-                *dst32++ = lut[(s0 >> 16) & 0xFF] | (lut[(s0 >> 24) & 0xFF] << 16);
-                *dst32++ = lut[s1 & 0xFF]         | (lut[(s1 >> 8)  & 0xFF] << 16);
-                *dst32++ = lut[(s1 >> 16) & 0xFF] | (lut[(s1 >> 24) & 0xFF] << 16);
+                u32 a0 = lut[s0 & 255];
+                u32 a1 = lut[(s0 >> 8) & 255];
+                u32 a2 = lut[(s0 >> 16) & 255];
+                u32 a3 = lut[s0 >> 24];
 
-                s0 = src32[2];
-                s1 = src32[3];
+                u32 b0 = lut[s1 & 255];
+                u32 b1 = lut[(s1 >> 8) & 255];
+                u32 b2 = lut[(s1 >> 16) & 255];
+                u32 b3 = lut[s1 >> 24];
 
-                *dst32++ = lut[s0 & 0xFF]         | (lut[(s0 >> 8)  & 0xFF] << 16);
-                *dst32++ = lut[(s0 >> 16) & 0xFF] | (lut[(s0 >> 24) & 0xFF] << 16);
-                *dst32++ = lut[s1 & 0xFF]         | (lut[(s1 >> 8)  & 0xFF] << 16);
-                *dst32++ = lut[(s1 >> 16) & 0xFF] | (lut[(s1 >> 24) & 0xFF] << 16);
+                dst32[0] = a0 | (a1 << 16);
+                dst32[1] = a2 | (a3 << 16);
+                dst32[2] = b0 | (b1 << 16);
+                dst32[3] = b2 | (b3 << 16);
 
-                s0 = src32[4];
-                s1 = src32[5];
-
-                *dst32++ = lut[s0 & 0xFF]         | (lut[(s0 >> 8)  & 0xFF] << 16);
-                *dst32++ = lut[(s0 >> 16) & 0xFF] | (lut[(s0 >> 24) & 0xFF] << 16);
-                *dst32++ = lut[s1 & 0xFF]         | (lut[(s1 >> 8)  & 0xFF] << 16);
-                *dst32++ = lut[(s1 >> 16) & 0xFF] | (lut[(s1 >> 24) & 0xFF] << 16);
-
-                s0 = src32[6];
-                s1 = src32[7];
-
-                *dst32++ = lut[s0 & 0xFF]         | (lut[(s0 >> 8)  & 0xFF] << 16);
-                *dst32++ = lut[(s0 >> 16) & 0xFF] | (lut[(s0 >> 24) & 0xFF] << 16);
-                *dst32++ = lut[s1 & 0xFF]         | (lut[(s1 >> 8)  & 0xFF] << 16);
-                *dst32++ = lut[(s1 >> 16) & 0xFF] | (lut[(s1 >> 24) & 0xFF] << 16);
-
-                src32 += 8;
+                src32 += 2;
+                dst32 += 4;
             }
         }
         else
@@ -2163,11 +2177,10 @@ const u8 *HandlePageScrollScreen6(const u8 *src)
 }
 
 // -----------------------------------------------------------------------
-// Refresh a Screen 6 line: 512x192 pixels with 4 bitmap colors. Left out
-// of ITCM as we don't have any fast memory left and Screen 6 is generally
-// only used for the BIOS title screen and very little else.
+// Refresh a Screen 6 line: 512x192 pixels with 4 bitmap colors. 
+// Generally only used for the BIOS title screen and very little else.
 // -----------------------------------------------------------------------
-void RefreshLine6(u8 uY)
+ITCM_CODE void RefreshLine6(u8 uY)
 {
     DEBUG_REFRESH(6);
 
@@ -2522,23 +2535,32 @@ ITCM_CODE void RefreshLine7(u8 uY)
     else
     {
         uint8_t *P = RefreshBorder(uY);
-        u32 *dst32 = (u32*)P;
+        u32 * restrict dst32 = (u32*)P;
         const u8 *src = ChrTab+(((int)(uY+VScroll)<<8)&ChrTabM&0xFFFF);
         if (FlipEvenOdd && OddPage && VDP_Memory<=src-0x10000) src-=0x10000;
 
         const u32* restrict s32 = (const u32*)src;
 
-        for (int i = 0; i < 32; i++)
+        if ((drawn_frame_number & 1) && (myConfig.frameSkip != FS_HEAVY))
         {
-            u32 chunk0 = *s32++;
-            u32 chunk1 = *s32++;
-            if ((drawn_frame_number & 1) && (myConfig.frameSkip != FS_HEAVY)) // Render the B pixels
+            // Render B pixels
+            for (int i = 0; i < 32; i++)
             {
-                *dst32++ = (chunk0 & 0x0F0F0F0F);
-                *dst32++ = (chunk1 & 0x0F0F0F0F);
+                u32 chunk0 = *s32++;
+                u32 chunk1 = *s32++;
+
+                *dst32++ = chunk0 & 0x0F0F0F0F;
+                *dst32++ = chunk1 & 0x0F0F0F0F;
             }
-            else // Render the A pixels
+        }
+        else
+        {
+            // Render A pixels
+            for (int i = 0; i < 32; i++)
             {
+                u32 chunk0 = *s32++;
+                u32 chunk1 = *s32++;
+
                 *dst32++ = (chunk0 & 0xF0F0F0F0) >> 4;
                 *dst32++ = (chunk1 & 0xF0F0F0F0) >> 4;
             }
@@ -2548,7 +2570,6 @@ ITCM_CODE void RefreshLine7(u8 uY)
         CommitLine(uY);
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // MSX2+ Screen 12 (YJK, YAE=0) -> approximate Screen 8 GRB332. Title screens
@@ -2853,6 +2874,25 @@ void RefreshLine8_HScroll(u8 uY, u8 *P, u32 sourceAddress)
 // and enough cut scenes that need the speed of ITCM. If fast memory gets
 // very tight, this is one candidate that might get jettisoned from fast mem.
 // ---------------------------------------------------------------------------
+// Faster than memcpy() and inline will force into ITCM
+static inline __attribute__((always_inline)) void copy_ldm_256(void *dst, const void *src)   // 8 x 32 bytes
+{
+    int n = 8;
+    asm volatile(
+        "1: ldmia %1!, {r3-r10}\n\t"
+        "   stmia %0!, {r3-r10}\n\t"
+        "   subs  %2, %2, #1\n\t"
+        "   bne   1b"
+        : "+r"(dst), "+r"(src), "+r"(n)
+        :: "r3","r4","r5","r6","r7","r8","r9","r10","memory","cc");
+}
+
+
+// ---------------------------------------------------------------------------
+// Refresh one scanline of Screen 8. There are some games that use Screen 8
+// and enough cut scenes that need the speed of ITCM. If fast memory gets
+// very tight, this is one candidate that might get jettisoned from fast mem.
+// ---------------------------------------------------------------------------
 ITCM_CODE void RefreshLine8(u8 uY)
 {
     DEBUG_REFRESH(8);
@@ -2881,7 +2921,7 @@ ITCM_CODE void RefreshLine8(u8 uY)
                 return;
             }
         }
-        
+
 
         u8 HasSprites = DoesScreen8LineHaveSprites(uY); // Sprite rendering on Screen 8 is expensive...
         if (HAdjust) HasSprites = 1;                    // Any horizontal adjust and we must do the expensive processing
@@ -2889,7 +2929,7 @@ ITCM_CODE void RefreshLine8(u8 uY)
         uint8_t *P;
         if (!HasSprites) P = (u8 *)(XBuf[drawn_frame_number&1] + ((u16)uY << 8));
         else P = RefreshBorder(uY);
-        
+
         u32 sourceAddress = (u32)(ChrTab - VDP_Memory) + (((u32)(uY + VScroll) << 8) & ChrTabM & 0xFFFF);
         if (FlipEvenOdd && OddPage && sourceAddress >= 0x10000)
             sourceAddress -= 0x10000;
@@ -2940,7 +2980,7 @@ ITCM_CODE void RefreshLine8(u8 uY)
 
             u32 * restrict dst = (u32 *)(XBuf[drawn_frame_number&1] + ((u16)uY << 8));
             const u8 * restrict src = (const u8 *)(LineScratch + LS_BASE);
-            memcpy(dst, src, 256);
+            copy_ldm_256(dst, src);
         }
     }
 }
