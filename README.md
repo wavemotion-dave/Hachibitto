@@ -143,6 +143,7 @@ Version 2.2a - 30-Nov-2026 by wavemotion-dave
 * Hotfix for color problem on MSX2+ scrolling games.
 * Improved Screen 6 render so we don't go through he scroll path when showing non-scrolling screens.
 * Moved one Screen 4 helper function into ITCM for improved performance.
+* Moved Kanji font into WRAM on the DSi
 
 Version 2.2 - 29-Nov-2026 by wavemotion-dave
 * Panasonic 'Turbo' mode (5.18MHz) selected by IO port now supported (only 2 known games take advantage)
