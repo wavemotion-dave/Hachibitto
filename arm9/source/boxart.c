@@ -66,7 +66,7 @@ u8 *BOXART_BUFFER = NULL;
 typedef struct
 {
     FILE          *fp;              // File handle to the PNG itself
-    unsigned char  buf[4096];       // Buffered file input. Also the inflate input window (see idat_refill)
+    unsigned char  buf[32*1024];    // Buffered file input. Also the inflate input window (see idat_refill)
     int            pos, len;        // Position and length within the file
     unsigned       chunk_left;      // Bytes of the current IDAT chunk not yet handed to the bit reader
     int            in_idat;         // An IDAT chunk was started (its CRC is pending when it ends)
@@ -359,6 +359,48 @@ static int construct(Huffman *h, const short *length, int n)
     return left;
 }
 
+// Overlap-safe for dist >= 8 and for dist == 1 (the only two cases routed here).
+static inline void copy_wide(unsigned char *d, const unsigned char *s, unsigned len)
+{
+    while (((unsigned)d & 3) && len) { *d++ = *s++; len--; }
+
+    unsigned n = len >> 2;
+    if (n)
+    {
+        u32 *dw = (u32 *)d;
+        unsigned sh = ((unsigned)s & 3) << 3;
+
+        if (sh == 0)
+        {
+            const u32 *sw = (const u32 *)s;
+            for (unsigned i = 0; i < n; i++) *dw++ = *sw++;
+        }
+        else
+        {
+            const u32 *sw = (const u32 *)((unsigned)s & ~3u);
+            u32 w0 = *sw++;
+            for (unsigned i = 0; i < n; i++)
+            {
+                u32 w1 = *sw++;
+                *dw++ = (w0 >> sh) | (w1 << (32 - sh));   // little endian
+                w0 = w1;
+            }
+        }
+        d += n << 2; s += n << 2; len &= 3;
+    }
+    while (len--) *d++ = *s++;
+}
+
+static inline void fill_wide(unsigned char *d, unsigned char v, unsigned len)   // dist == 1
+{
+    while (((unsigned)d & 3) && len) { *d++ = v; len--; }
+    u32 w = v * 0x01010101u;
+    u32 *dw = (u32 *)d;
+    for (unsigned n = len >> 2; n; n--) *dw++ = w;
+    d = (unsigned char *)dw;
+    for (len &= 3; len; len--) *d++ = v;
+}
+
 // The hot loop: decode literal/length + distance symbols until end-of-block.
 // The bit buffer, input pointers and output position live in locals (registers).
 static int codes(PngState *s, const Huffman *lc, const Huffman *dc)
@@ -503,20 +545,14 @@ static int codes(PngState *s, const Huffman *lc, const Huffman *dc)
                 unsigned char *d = out + op;
                 const unsigned char *src = d - dist;
                 op += len;
-                if (dist == 1)
-                {
-                    unsigned char v = *src;
-                    do
-                    {
-                        *d++ = v;
-                    } while (--len);
-                }
+
+                if (len >= 12 && dist == 1)       fill_wide(d, *src, len);
+                else if (len >= 12 && dist >= 8)  copy_wide(d, src, len);
                 else
                 {
-                    do
-                    {
-                        *d++ = *src++;
-                    } while (--len);
+                    *d++ = *src++; *d++ = *src++; *d++ = *src++;   // len >= 3 always
+                    len -= 3;
+                    while (len--) *d++ = *src++;                   // overlapping, byte order matters
                 }
             }
         }
@@ -854,8 +890,8 @@ bool BoxArt_LoadPNG(const char *filename)
 
     // ------------------------------------------------------------------------------------
     // First, we need to find up to 512K of buffer space to read in the .png and keep it
-    // available. On the DSi, this is a dedicated buffer... for the DS-Lite/Phat we have
-    // to get more creative to find a contiguous free buffer without disturbing ROM loads.
+    // available. On the DSi, this is a dedicated buffer in fast nWRAM... for the DS-Lite
+    // we get more creative to find a contiguous free buffer without disturbing ROM loads.
     // ------------------------------------------------------------------------------------
     if (isDSiMode())
     {
@@ -891,7 +927,7 @@ bool BoxArt_LoadPNG(const char *filename)
 
         if (BOXART_BUFFER == NULL)
         {
-            false; // Can't find the space needed... no artwork
+            return false; // Can't find the space needed... no artwork
         }
     }
 

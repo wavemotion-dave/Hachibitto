@@ -25,8 +25,6 @@ volatile u8 bufferZone1[32] = {0};      // In case we ever index out of bounds (
 u8 XBuf[2][256*224] ALIGN(32) = {0};    // V9938/V9958 screen is 256x224 (for overscan). We double-buffer the output.
 volatile u8 bufferZone2[32] = {0};      // In case we ever index out of bounds (we removed some safety checks to speed it up)
 
-u16 *XBuf16 = (u16*)XBuf;               // Simply reuse the XBuf[] space only we need both 57K chunks for the 16-bit version...
-
 #define FLUSH_ROW_START     128         // On direct renders, flush below 128 scanline so we don't get artifacts on the ASYNC transfer to the DS LCD
 
 // -----------------------------------------------------------------------------------------------
@@ -38,10 +36,10 @@ u16 *XBuf16 = (u16*)XBuf;               // Simply reuse the XBuf[] space only we
 // -----------------------------------------------------------------------------------------------
 u16 XPal16[16]       __attribute__((aligned(4), section(".dtcm"))) = {0};   // Logical VDP color -> RGB15|0x8000 (YAE pixels and sprites)
 u16 XPalReal0_16     __attribute__((section(".dtcm"))) = 0x8000;            // RGB15 twin of XPalReal0
+u16 vdp15_pending    __attribute__((section(".dtcm"))) = 0;                 // Full-precision RGB15 color passed from the port 0x9A write to the palette store (0 = none)
+u32 Pal15Epoch       __attribute__((section(".dtcm"))) = 0;                 // Bumped on every palette write (YAE rows depend on the palette) RGB15 handed over by write_port_palette()
+u16 *Spr15Dst        __attribute__((section(".dtcm"))) = NULL;              // Non-NULL: ColorSpritesScreen8 composites into this RGB15 row
 u16 Grb332ToRgb15[256];                                                     // Screen 8 native color byte -> RGB15|0x8000
-u16 vdp15_pending = 0;                                                      // Full-precision RGB15 color passed from the port 0x9A write to the palette store (0 = none)
-u32 Pal15Epoch = 0;                                                         // Bumped on every palette write (YAE rows depend on the palette) RGB15 handed over by write_port_palette()
-u16 *Spr15Dst = NULL;                                                       // Non-NULL: ColorSpritesScreen8 composites into this RGB15 row
 int  Spr15MinX = 0, Spr15MaxX = 0;                                          // Out: pixel span [min,max) ColorSpritesScreen8 may have written into Spr15Dst
 int  Spr15Shift = 0;                                                        //   ...shifted by this many pixels (R#18)
 
@@ -137,7 +135,7 @@ void RebuildPalLUT(void)
 // Call after any store to XPal[idx] where idx is 0..15.
 // Only the 31 entries that use that color change.
 // -------------------------------------------------------
-void PalLutUpdate(u8 idx)
+ITCM_CODE void PalLutUpdate(u8 idx)
 {
     if (idx > 15) return;
 
@@ -1690,7 +1688,7 @@ static inline __attribute__((always_inline)) int HScrollStart(void)   // used by
 // ---------------------------------------------------------------------
 // This handles the V9958 horizontal scroll register magic for Screen 4
 // ---------------------------------------------------------------------
-u8 *HandlePageScrollScreen4(u8 *T, u8 *P, uint8_t **Pbg, int *tiles, int *start)
+ITCM_CODE u8 *HandlePageScrollScreen4(u8 *T, u8 *P, uint8_t **Pbg, int *tiles, int *start)
 {
     int page = 0;
 
@@ -2103,10 +2101,26 @@ ITCM_CODE void RefreshLine5(u8 uY)
 // ----------------------------------------------------------------------
 const u8 *HandlePageScrollScreen6(const u8 *src)
 {
-    u32 tmp[32];                        // 128 bytes on the (DTCM) stack, word-aligned
+    u32 tmp[32];  // 128 bytes on the (DTCM) stack, word-aligned
     int scroll;
     const u8 *a, *b;
 
+    // Fast path: no horizontal scroll (the common case, e.g. BIOS splash when not moving).
+    if (!((VDP[26] & 0x1F) | (VDP[27] & 7)))
+    {
+        // Single page mode: the row is the source row as-is.
+        if (!(VDP[25] & 1))
+            return src;
+
+        // Two-page mode: the page comes from R26 bit 5, not from 'src'.
+        u32 rowOffset = (u32)(src - VDP_Memory) & ~0x8000;
+        if (VDP[26] & 0x20)
+            rowOffset |= 0x8000;
+
+        return VDP_Memory + rowOffset;
+    }
+    
+    // Slow path: horizontal scroll and copy out to ScrollRow[]
     if (VDP[25] & 1)
     {
         int page = (VDP[26] & 0x20) != 0;
@@ -2171,7 +2185,9 @@ const u8 *HandlePageScrollScreen6(const u8 *src)
     // 32-bit copy out (ScrollRow must be 4-byte aligned).
     u32 *d = (u32 *)ScrollRow;
     for (int i = 0; i < 32; i++)
+    {
         d[i] = tmp[i];
+    }
 
     return ScrollRow;
 }
@@ -2198,12 +2214,12 @@ ITCM_CODE void RefreshLine6(u8 uY)
             (((u32)(uY + VScroll) << 7) & ChrTabM & 0x7FFF);
 
         // -------------------------------------------------------------
-        // V9958 horizontal scrolling.
+        // V9958 horizontal scrolling might be needed...
         // -------------------------------------------------------------
         src = HandlePageScrollScreen6(src);
 
         // -------------------------------------------------------------
-        // Original Screen 6 conversion, unchanged.
+        // Screen 6 conversion to the video output buffer...
         // -------------------------------------------------------------
         for (int i = 0; i < 128; i += 2)
         {

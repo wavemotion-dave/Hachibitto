@@ -139,6 +139,11 @@ The Hachibitto HB-8 Fantasy Console :
 
 Version History :
 -----------------------
+Version 2.2a - 30-Nov-2026 by wavemotion-dave
+* Hotfix for color problem on MSX2+ scrolling games.
+* Improved Screen 6 render so we don't go through he scroll path when showing non-scrolling screens.
+* Moved one Screen 4 helper function into ITCM for improved performance.
+
 Version 2.2 - 29-Nov-2026 by wavemotion-dave
 * Panasonic 'Turbo' mode (5.18MHz) selected by IO port now supported (only 2 known games take advantage)
 * Reworked the CommitLine() to perform a 64-bit operation to maximize throughput and gain almost 8% rendering speed.

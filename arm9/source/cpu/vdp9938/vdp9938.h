@@ -11,6 +11,8 @@
 
 #define VDP9938_BASE        10738635    // Standard 3.58 Mhz
 
+#define XBuf16  ((uint16_t*)XBuf)            // Simply reuse the XBuf[] space only we need both 57K chunks for the 16-bit version...
+
 // ---------------------------------------------------
 // The default NTSC machine time bases 
 // ---------------------------------------------------
@@ -65,7 +67,6 @@ typedef struct {
 } tScrMode;
 
 extern u8 XBuf[2][256*224];
-extern u16 *XBuf16;
 extern u16 XPal16[16];
 extern u16 Grb332ToRgb15[256];
 extern u16 XPalReal0_16;
