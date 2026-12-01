@@ -139,6 +139,9 @@ The Hachibitto HB-8 Fantasy Console :
 
 Version History :
 -----------------------
+Version 2.2b - 01-Dec-2026 by wavemotion-dave
+* Light Frameskip (mainly for DS-Lite) is now every other frame for smoother visuals (was doing 2 on, 2 off but it can cause some games to look choppy)
+
 Version 2.2a - 30-Nov-2026 by wavemotion-dave
 * Hotfix for color problem on MSX2+ scrolling games.
 * Improved Screen 6 render so we don't go through he scroll path when showing non-scrolling screens.

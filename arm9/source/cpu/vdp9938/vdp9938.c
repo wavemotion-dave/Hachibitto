@@ -86,7 +86,7 @@ u8 vdp_type                 __attribute__((section(".dtcm"))) = VDP_9958;       
 
 static u8 frame_draw_mask[3][16]   __attribute__((section(".dtcm"))) = {
                             {1,1,1,1,1,1,1,1,   1,1,1,1,1,1,1,1},  // No frameskip: 100% (every frame drawn)
-                            {1,1,0,0,1,1,0,0,   1,1,0,0,1,1,0,0},  // Light: 50% (we draw two consecutive and skip two consecutive)
+                            {1,0,1,0,1,0,1,0,   1,0,1,0,1,0,1,0},  // Light: 50% (every other frame drawn)
                             {1,0,0,1,0,0,1,0,   0,1,0,0,1,0,0,1},  // Heavy: 37% frames drawn
                         };
 
@@ -3293,7 +3293,7 @@ void RefreshLine8_15(u8 uY)
     Yjk15DirtyR[uY] = dr;
 
     *sigp = sig;                    // 0 (dirty) for sprite and scrolled lines
-    if (uY > FLUSH_ROW_START) DC_FlushRange(dstRow, 512);
+    if (uY > (FLUSH_ROW_START+32)) DC_FlushRange(dstRow, 512);
 }
 
 // --------------------------------------------------------------------------
